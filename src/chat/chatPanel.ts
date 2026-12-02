@@ -7,6 +7,12 @@ import {
   clearSettings,
 } from "./providers";
 import { streamChat, ChatError, type ChatMessage } from "./llm";
+import {
+  fetchFreeStatus,
+  getCachedFreeRemaining,
+  getCachedFreeBudgetExhausted,
+  streamFreeChat,
+} from "./freeTrial";
 import { buildSystemPrompt } from "./systemPrompt";
 import {
   readProviderSettings,
@@ -21,6 +27,9 @@ interface PanelState {
   messages: ChatMessage[];
   abort: AbortController | null;
   settingsOpen: boolean;
+  freeRemaining: number;
+  freeAvailable: boolean | null;
+  freeBudgetExhausted: boolean;
 }
 export function mountChatPanel(
   p: Philosopher,
@@ -31,6 +40,9 @@ export function mountChatPanel(
     messages: [],
     abort: null,
     settingsOpen: false,
+    freeRemaining: 10,
+    freeAvailable: null,
+    freeBudgetExhausted: false,
   };
 
   container.innerHTML = renderShell(p);
@@ -47,9 +59,44 @@ export function mountChatPanel(
   const settingsToggle = container.querySelector(
     ".chat-settings-toggle",
   ) as HTMLButtonElement;
+  const freeBadge = container.querySelector(
+    ".chat-free-badge",
+  ) as HTMLElement;
+
+  function updateFreeBadge(): void {
+    if (loadSettings()) {
+      freeBadge.hidden = true;
+      return;
+    }
+    freeBadge.hidden = false;
+    if (state.freeBudgetExhausted) {
+      freeBadge.textContent = "免费体验已暂停（项目预算用尽）";
+    } else if (state.freeAvailable === false) {
+      freeBadge.textContent = "免费体验不可用";
+    } else if (state.freeRemaining <= 0) {
+      freeBadge.textContent = "免费体验已用完";
+    } else {
+      freeBadge.textContent = `免费体验 · 剩余 ${state.freeRemaining} 轮`;
+    }
+    freeBadge.classList.toggle(
+      "is-empty",
+      state.freeBudgetExhausted || state.freeRemaining <= 0,
+    );
+  }
+
+  async function refreshFreeStatus(): Promise<void> {
+    const status = await fetchFreeStatus();
+    state.freeAvailable = status.available;
+    state.freeRemaining = status.remaining;
+    state.freeBudgetExhausted = status.budgetExhausted;
+    updateFreeBadge();
+  }
 
   function renderSettings(): void {
-    settingsEl.innerHTML = `${renderProviderSettingsForm(loadSettingsState(), {
+    settingsEl.innerHTML = `<p class="chat-free-hint">
+        不填 Key 也可以直接对话：新用户有 10 轮免费体验；项目总预算用尽后会暂停免费体验。
+        免费体验用完后，在这里填入自己的 API Key 即可继续。免费请求由项目服务器代理，只记录剩余轮数和全局预算估算，不保存对话内容。
+      </p>${renderProviderSettingsForm(loadSettingsState(), {
       provider: "Provider",
       apiKey: "API Key",
       model: "Model",
@@ -60,7 +107,8 @@ export function mountChatPanel(
     })}
       <p class="chat-privacy-hint">
         默认只在当前标签页的 sessionStorage 中保留 Key;勾选“记住”后才写入 localStorage。
-        路线和对话请求由浏览器直连模型服务商,不经过本项目服务器。切换 Provider 会清空当前 Key。
+        填入自己的 Key 后，路线和对话请求由浏览器直连模型服务商，不经过本项目服务器；
+        免费体验请求由项目服务器代理，只记录剩余轮数和全局预算估算，不保存对话内容。切换 Provider 会清空当前 Key。
         建议使用设置了消费上限的专用 Key。代码可在
         <a href="${REPO_URL}" target="_blank" rel="noreferrer">GitHub</a> 审计。
       </p>`;
@@ -95,12 +143,14 @@ export function mountChatPanel(
       state.settingsOpen = false;
       settingsEl.hidden = true;
       hideError();
+      updateFreeBadge();
       textarea.focus();
     });
 
     clearBtn?.addEventListener("click", (e) => {
       e.preventDefault();
       clearSettings();
+      void refreshFreeStatus();
       renderSettings();
     });
   }
@@ -135,14 +185,31 @@ export function mountChatPanel(
 
   async function send(text: string): Promise<void> {
     const settings = loadSettings();
-    if (!settings) {
+    if (!settings && state.freeBudgetExhausted) {
       state.settingsOpen = true;
       settingsEl.hidden = false;
-      showError("请先在 ⚙ 设置中填入 provider 和 API key");
+      renderSettings();
+      showError(
+        "免费体验已达到项目预算上限，请在 ⚙ 设置中填入自己的 API Key 继续。",
+      );
       return;
     }
-    const provider = getProvider(settings.providerId);
-    if (!provider) {
+    if (
+      !settings &&
+      (state.freeAvailable === false || state.freeRemaining <= 0)
+    ) {
+      state.settingsOpen = true;
+      settingsEl.hidden = false;
+      renderSettings();
+      showError(
+        state.freeAvailable === false
+          ? "免费体验暂不可用，请在 ⚙ 设置中填入自己的 API Key。"
+          : "免费体验已用完，请在 ⚙ 设置中填入自己的 API Key。",
+      );
+      return;
+    }
+    const provider = settings ? getProvider(settings.providerId) : null;
+    if (settings && !provider) {
       showError("provider 配置丢失,请重新设置");
       return;
     }
@@ -161,15 +228,23 @@ export function mountChatPanel(
 
     try {
       const systemPrompt = buildSystemPrompt(state.philosopher);
-      for await (const chunk of streamChat({
-        provider,
-        baseUrl: settings.baseUrl,
-        apiKey: settings.apiKey,
-        model: settings.model,
-        systemPrompt,
-        messages: state.messages,
-        signal: ctrl.signal,
-      })) {
+      const stream =
+        settings && provider
+          ? streamChat({
+              provider,
+              baseUrl: settings.baseUrl,
+              apiKey: settings.apiKey,
+              model: settings.model,
+              systemPrompt,
+              messages: state.messages,
+              signal: ctrl.signal,
+            })
+          : streamFreeChat({
+              systemPrompt,
+              messages: state.messages,
+              signal: ctrl.signal,
+            });
+      for await (const chunk of stream) {
         if (chunk.delta) {
           acc += chunk.delta;
           bubble.textContent = acc;
@@ -182,6 +257,11 @@ export function mountChatPanel(
       } else {
         bubble.parentElement?.remove();
       }
+      if (!settings) {
+        state.freeRemaining = getCachedFreeRemaining();
+        state.freeBudgetExhausted = getCachedFreeBudgetExhausted();
+        updateFreeBadge();
+      }
     } catch (err) {
       if (ctrl.signal.aborted) {
         if (acc) {
@@ -191,14 +271,29 @@ export function mountChatPanel(
         }
       } else if (err instanceof ChatError) {
         bubble.parentElement?.remove();
-        const hint =
-          err.kind === "auth"
+        if (!settings) {
+          state.freeRemaining = getCachedFreeRemaining();
+          state.freeBudgetExhausted = getCachedFreeBudgetExhausted();
+          if (err.status === 404) state.freeAvailable = false;
+          updateFreeBadge();
+          if (
+            err.status === 404 ||
+            err.status === 402 ||
+            err.status === 429 ||
+            err.kind === "budget"
+          ) {
+            state.settingsOpen = true;
+            settingsEl.hidden = false;
+            renderSettings();
+          }
+        }
+        const hint = !settings
+          ? err.message
+          : err.kind === "auth"
             ? "Key 无效或已撤销,请检查"
             : err.kind === "rate"
-            ? "请求过频或额度耗尽,稍后再试"
-            : err.kind === "network"
-            ? err.message
-            : err.message;
+              ? "请求过频或额度耗尽,稍后再试"
+              : err.message;
         showError(hint);
         // pop user message back so they can retry without retyping
         state.messages.pop();
@@ -241,6 +336,9 @@ export function mountChatPanel(
     }
   });
 
+  updateFreeBadge();
+  void refreshFreeStatus();
+
   // Unmount: abort any running stream
   return () => {
     state.abort?.abort();
@@ -268,6 +366,7 @@ function renderShell(p: Philosopher): string {
   return `
     <div class="chat-header">
       <span class="chat-title">💬 与 ${escape(p.name_zh)} 对话</span>
+      <span class="chat-free-badge" hidden></span>
       <button type="button" class="chat-settings-toggle" aria-label="设置">⚙</button>
     </div>
     <div class="chat-settings" hidden></div>

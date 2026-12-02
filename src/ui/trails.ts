@@ -20,6 +20,11 @@ import {
   renderProviderSettingsForm,
   syncProviderFields,
 } from "../chat/settingsUi";
+import {
+  fetchFreeStatus,
+  getCachedFreeRemaining,
+  getCachedFreeBudgetExhausted,
+} from "../chat/freeTrial";
 import type { Philosopher } from "../utils/types";
 import { store } from "../utils/store";
 import { linkForTrail, parseAppHash, updateAppHash } from "../utils/trailHash";
@@ -225,9 +230,15 @@ export function initTrails(): void {
         : "";
     const providerState = loadSettingsState();
     const provider = providerState ? getProvider(providerState.settings.providerId) : null;
+    const budgetExhausted = getCachedFreeBudgetExhausted();
     const providerSummary = providerState
       ? `${provider?.label ?? providerState.settings.providerId} · ${providerState.settings.model}`
-      : tr("未连接", "Not connected");
+      : budgetExhausted
+        ? tr("免费体验已暂停（项目预算用尽）", "Free trial paused (budget reached)")
+        : tr(
+            `免费体验 · 剩余 ${getCachedFreeRemaining()} 轮`,
+            `Free trial · ${getCachedFreeRemaining()} left`,
+          );
 
     return `
       <div class="trail-chooser-backdrop" data-action="dismiss"></div>
@@ -272,13 +283,13 @@ export function initTrails(): void {
           </div>
           <p class="trail-ask-note">${escapeHtml(
             tr(
-              "由你自己的模型按问题选择 6–8 站，通常需要 20–60 秒；消耗你的 API 配额。",
-              "Your own model plans 6–8 stops from your question, usually in 20–60 seconds, using your API quota.",
+              "新用户可直接免费体验 10 轮；项目总预算用尽后会暂停免费体验。连接自己的模型后，按你的 API 配额规划 6–8 站。",
+              "New visitors get 10 free planning rounds; the shared free trial pauses when its project budget is used up. Connect your own model to keep planning with your API quota.",
             ),
           )}</p>
         </form>
 
-        <details class="trail-provider"${providerState ? "" : " open"}>
+        <details class="trail-provider">
           <summary>
             <span class="trail-provider-summary">
               <strong>${escapeHtml(tr("我的模型", "My model"))}</strong>
@@ -298,8 +309,8 @@ export function initTrails(): void {
             })}
             <p class="trail-provider-note">${escapeHtml(
               tr(
-                "Key 默认只保留在当前标签页的 sessionStorage；勾选“记住”后才写入 localStorage。规划请求由浏览器直连你的模型服务商，不经过本项目的服务器。切换 Provider 会清空当前 Key，避免误发给其他服务商。建议使用设置了消费上限的专用 Key。",
-                "The key stays in this tab's sessionStorage by default; it is written to localStorage only if you choose Remember. Planning requests go directly from your browser to your provider, never through this project's server. Switching providers clears the current key so it cannot be sent to the wrong service. Use a scoped key with a spending limit.",
+                "免费体验请求由项目服务器代理，只记录剩余轮数和全局预算估算，不保存对话内容。填入自己的 Key 后，请求由浏览器直连你的模型服务商；Key 默认只保留在当前标签页的 sessionStorage，勾选“记住”后才写入 localStorage。切换 Provider 会清空当前 Key，避免误发给其他服务商。建议使用设置了消费上限的专用 Key。",
+                "Free-trial requests are proxied by this project's server, which only records the remaining rounds and global budget estimate, never conversation content. With your own key, requests go directly from your browser to your provider; the key stays in sessionStorage unless you choose Remember. Switching providers clears the current key so it cannot be sent to the wrong service. Use a scoped key with a spending limit.",
               ),
             )}</p>
           </div>
@@ -655,6 +666,9 @@ export function initTrails(): void {
     chooser.hidden = false;
     syncBodyClasses();
     renderChooser(focus);
+    void fetchFreeStatus().then(() => {
+      if (chooserOpen) updateProviderSummary();
+    });
   }
 
   function dismissChooser(markDismissed = true): void {
@@ -707,10 +721,20 @@ export function initTrails(): void {
     const provider = state ? getProvider(state.settings.providerId) : null;
     const summary = chooser.querySelector<HTMLElement>(".trail-provider-state");
     if (!summary) return;
+    const remaining = getCachedFreeRemaining();
+    const budgetExhausted = getCachedFreeBudgetExhausted();
     summary.textContent = state
       ? `${provider?.label ?? state.settings.providerId} · ${state.settings.model}`
-      : tr("未连接", "Not connected");
-    summary.classList.toggle("is-connected", Boolean(state));
+      : budgetExhausted
+        ? tr("免费体验已暂停（项目预算用尽）", "Free trial paused (budget reached)")
+        : tr(
+            `免费体验 · 剩余 ${remaining} 轮`,
+            `Free trial · ${remaining} left`,
+          );
+    summary.classList.toggle(
+      "is-connected",
+      Boolean(state) || (!budgetExhausted && remaining > 0),
+    );
   }
 
   function saveProviderFromForm(form: HTMLFormElement): void {
@@ -751,22 +775,38 @@ export function initTrails(): void {
       return;
     }
     if (chooser.querySelector("#trail-ask-form.is-planning")) return;
-    if (!loadSettingsState()) {
-      openProviderSettings(true);
+    const usingFreeTrial = !loadSettingsState();
+    if (usingFreeTrial && getCachedFreeBudgetExhausted()) {
+      openProviderSettings();
       setStatus(
         tr(
-          "请先连接你自己的模型 API，再规划路线。",
-          "Connect your own model API before planning a trail.",
+          "免费体验已达到项目预算上限，请连接自己的模型 API 继续规划。",
+          "The shared free-trial budget is used up. Connect your own model API to keep planning.",
+        ),
+      );
+      return;
+    }
+    if (usingFreeTrial && getCachedFreeRemaining() <= 0) {
+      openProviderSettings();
+      setStatus(
+        tr(
+          "免费体验已用完，请连接自己的模型 API 继续规划。",
+          "Free trial used up. Connect your own model API to keep planning.",
         ),
       );
       return;
     }
     setPlanning(true);
     setStatus(
-      tr(
-        "正在把你的问题交给模型规划路线…",
-        "The model is planning a route from your question…",
-      ),
+      usingFreeTrial
+        ? tr(
+            "正在使用免费体验规划路线（消耗 1 轮）…",
+            "Planning with the free trial (uses 1 round)…",
+          )
+        : tr(
+            "正在把你的问题交给模型规划路线…",
+            "The model is planning a route from your question…",
+          ),
       { sticky: true },
     );
     try {
@@ -776,6 +816,11 @@ export function initTrails(): void {
       customTrailId = trail.id;
       setPlanning(false);
       setStatus("");
+      if (usingFreeTrial) {
+        void fetchFreeStatus().then(() => {
+          if (chooserOpen) updateProviderSummary();
+        });
+      }
       startTrail(trail.id, 1);
     } catch (error) {
       if (error instanceof ModelTrailError) {
@@ -795,6 +840,7 @@ export function initTrails(): void {
       if (error instanceof ModelTrailError && error.kind === "settings") {
         openProviderSettings(true);
       }
+      if (usingFreeTrial) updateProviderSummary();
       chooser
         .querySelector<HTMLInputElement>("#trail-custom-question")
         ?.focus();

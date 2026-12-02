@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "validate:trails": "node scripts/validate-trails.mjs",
-    "build": "npm run validate:trails && tsc --noEmit && vite build",
-    "qa": "npm run build && node scripts/qa.mjs",
+    "validate:coords": "node scripts/validate-coords.mjs",
+    "build": "npm run validate:trails && npm run validate:coords && tsc --noEmit && vite build",
+    "test:worker": "node scripts/test-worker-budget.mjs",
+    "qa": "npm run build && npm run test:worker && node scripts/qa.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

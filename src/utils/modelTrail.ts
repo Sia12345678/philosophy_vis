@@ -3,6 +3,8 @@ import type { Trail } from "../data/trails";
 import { checkedBaseUrl } from "../chat/baseUrl";
 import { getProvider, loadSettings, type ChatSettings } from "../chat/providers";
 import { redactSecrets } from "../chat/redact";
+import { ChatError } from "../chat/llm";
+import { streamFreeChat } from "../chat/freeTrial";
 import {
   buildPlannerSystemPrompt,
   buildTrailFromPlan,
@@ -224,11 +226,75 @@ async function requestCompletion(
   return text;
 }
 
+async function requestFreeCompletion(
+  messages: PlannerMessage[],
+  signal: AbortSignal,
+  temperature: number,
+  sessionId: string,
+): Promise<string> {
+  const systemPrompt = messages
+    .filter((message) => message.role === "system")
+    .map((message) => message.content)
+    .join("\n\n");
+  const chatMessages = messages
+    .filter((message) => message.role !== "system")
+    .map((message) => ({
+      role: message.role as "user" | "assistant",
+      content: message.content,
+    }));
+  let text = "";
+  try {
+    for await (const chunk of streamFreeChat({
+      systemPrompt,
+      messages: chatMessages,
+      signal,
+      temperature,
+      maxTokens: MAX_TOKENS,
+      sessionId,
+    })) {
+      if (chunk.delta) text += chunk.delta;
+    }
+  } catch (error) {
+    if (error instanceof ChatError) {
+      if (error.status === 404) {
+        throw new ModelTrailError(
+          "这个站点没有启用免费体验，请连接自己的模型 API。",
+          "settings",
+          404,
+        );
+      }
+      if (error.status === 402 || error.kind === "budget") {
+        throw new ModelTrailError(
+          "免费体验已达到项目预算上限，请连接自己的模型 API 继续规划。",
+          "settings",
+          402,
+        );
+      }
+      if (error.status === 429) {
+        throw new ModelTrailError(
+          "免费体验已用完，请连接自己的模型 API 继续规划。",
+          "settings",
+          429,
+        );
+      }
+      if (error.kind === "network") {
+        throw new ModelTrailError(error.message, "network", error.status);
+      }
+      throw new ModelTrailError(error.message, "server", error.status);
+    }
+    throw error;
+  }
+  if (!text.trim()) {
+    throw new ModelTrailError("模型没有返回路线内容。", "invalid");
+  }
+  return text;
+}
+
 export async function requestModelTrail(question: string): Promise<Trail> {
   const settings = loadSettings();
-  if (!settings) {
-    throw new ModelTrailError("请先连接你自己的模型 API。", "settings");
-  }
+  const freeSessionId = `plan-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
 
   const messages: PlannerMessage[] = [
     { role: "system", content: plannerSystemPrompt() },
@@ -239,9 +305,14 @@ export async function requestModelTrail(question: string): Promise<Trail> {
   ];
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const complete = settings
+    ? (input: PlannerMessage[], signal: AbortSignal, temperature: number) =>
+        requestCompletion(settings, input, signal, temperature)
+    : (input: PlannerMessage[], signal: AbortSignal, temperature: number) =>
+        requestFreeCompletion(input, signal, temperature, freeSessionId);
 
   try {
-    const firstPlan = await requestCompletion(settings, messages, controller.signal, 0.35);
+    const firstPlan = await complete(messages, controller.signal, 0.35);
     try {
       return buildTrailFromPlan(firstPlan, question, philosophers);
     } catch (firstError) {
@@ -259,8 +330,7 @@ export async function requestModelTrail(question: string): Promise<Trail> {
 4. 只输出修正后的 JSON，不要解释、Markdown 或代码围栏。`,
         },
       ];
-      const repairedPlan = await requestCompletion(
-        settings,
+      const repairedPlan = await complete(
         repairMessages,
         controller.signal,
         0.15,

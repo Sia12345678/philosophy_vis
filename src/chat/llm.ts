@@ -25,7 +25,7 @@ export interface StreamChatOpts {
 export class ChatError extends Error {
   constructor(
     message: string,
-    public kind: "auth" | "rate" | "network" | "server" | "unknown",
+    public kind: "auth" | "rate" | "budget" | "network" | "server" | "unknown",
     public status?: number,
   ) {
     super(message);
@@ -42,7 +42,7 @@ export async function* streamChat(
   }
 }
 
-async function* readSSELines(
+export async function* readSSELines(
   body: ReadableStream<Uint8Array>,
 ): AsyncGenerator<string> {
   const reader = body.getReader();

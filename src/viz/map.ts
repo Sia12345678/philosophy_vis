@@ -33,20 +33,18 @@ type Datum = Philosopher & {
   _anchorX: number;
   _anchorY: number;
   _cityKey: string;
-  _regionKey: string;
 };
 
-interface CityCluster {
+interface CityGroup {
   key: string;
   nameZh: string;
   nameEn: string;
-  x: number;
-  y: number;
+  anchorX: number;
+  anchorY: number;
   members: Datum[];
 }
 
 interface LabelCandidate {
-  kind: "person" | "cluster";
   element: SVGTextElement;
   priority: number;
   force: boolean;
@@ -73,11 +71,6 @@ interface LabelPlacement {
   anchor: "start" | "middle" | "end";
   box: LabelBox;
   side: LabelSide;
-}
-
-interface Anchor {
-  x: number;
-  y: number;
 }
 
 type LandLayer = "A" | "B";
@@ -161,31 +154,41 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     LandLayer,
     d3.Selection<SVGGElement, unknown, null, undefined>
   > = {
-    A: landWrap.append("g").attr("class", "land-group land-a").style("opacity", 0),
-    B: landWrap.append("g").attr("class", "land-group land-b").style("opacity", 0),
+    A: landWrap
+      .append("g")
+      .attr("id", "land-layer-A")
+      .attr("class", "land-group land-a")
+      .style("opacity", 0),
+    B: landWrap
+      .append("g")
+      .attr("id", "land-layer-B")
+      .attr("class", "land-group land-b")
+      .style("opacity", 0),
   };
   const loadedLand: Record<LandLayer, unknown[] | null> = { A: null, B: null };
   let activeLand: LandLayer = "A";
 
   mainGroup.append("g").attr("class", "lineage-group");
-  const anchorsGroup = mainGroup.append("g").attr("class", "anchors-group");
   const dotsGroup = mainGroup.append("g").attr("class", "dots-group");
   const hitGroup = mainGroup.append("g").attr("class", "hit-group");
   const labelsGroup = mainGroup.append("g").attr("class", "labels-group");
+  const cityBadgeGroup = labelsGroup.append("g").attr("class", "city-badge-group");
   const leaderGroup = mainGroup
     .insert("g", ".labels-group")
     .attr("class", "label-leaders");
-  const spokesGroup = mainGroup
-    .insert("g", ".dots-group")
-    .attr("class", "spokes-group");
+  const lensSourceGroup = mainGroup
+    .append("g")
+    .attr("class", "lens-source-group");
+  const lensDefs = svg.append("defs").attr("class", "lens-defs");
+  const lensLayer = svg.append("g").attr("class", "lens-layer");
   const leaderElements = new Map<string, SVGLineElement>();
 
   let currentZoom = 1;
   let currentTransform = d3.zoomIdentity;
   let zoom!: d3.ZoomBehavior<SVGSVGElement, unknown>;
-  let cityClusters: CityCluster[] = [];
   let labelsExpanded = false;
   let lastLabelZoomBucket = 1;
+  let lensSignature = "";
   const resetViewBtn = document.getElementById(
     "reset-view",
   ) as HTMLButtonElement | null;
@@ -199,13 +202,8 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     hitGroup.selectAll<SVGCircleElement, Datum>("circle.philosopher-hit");
   const labels = () =>
     labelsGroup.selectAll<SVGTextElement, Datum>("text.philosopher-label");
-  const clusterLabels = () =>
-    labelsGroup.selectAll<SVGTextElement, CityCluster>("text.cluster-label");
-  const measureText = labelsGroup
-    .append("text")
-    .attr("class", "label-measure")
-    .attr("aria-hidden", "true");
-  const spokes = () => spokesGroup.selectAll<SVGLineElement, Datum>("line.spoke");
+  const cityBadges = () =>
+    cityBadgeGroup.selectAll<SVGTextElement, CityGroup>("text.city-badge");
 
   function applyVisualScale(): void {
     const k = currentZoom;
@@ -213,17 +211,13 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     labels()
       .style("font-size", `${labelSize / k}px`)
       .style("stroke-width", `${3 / k}`);
-    clusterLabels()
-      .style("font-size", `${labelSize / k}px`)
+    cityBadges()
+      .style("font-size", `${12 / k}px`)
       .style("stroke-width", `${4 / k}`);
     dots()
       .attr("r", (d) => radiusFor(d) / k)
       .attr("stroke-width", 0.6 / k);
     hits().attr("r", () => (width < 640 ? 18 : 12) / k);
-    spokes().style("stroke-width", `${0.5 / k}`);
-    anchorsGroup
-      .selectAll<SVGCircleElement, unknown>("circle.anchor-dot")
-      .attr("r", 1.5 / k);
     graticulePath.attr("stroke-width", 0.3 / k);
     landWrap
       .selectAll<SVGPathElement, unknown>("path.land")
@@ -241,113 +235,10 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
           _y: xy[1],
           _anchorX: xy[0],
           _anchorY: xy[1],
-          _cityKey: p.location.zh,
-          _regionKey: "",
+          _cityKey: `${p.location.zh}|${p.location.en}`,
         } as Datum;
       })
       .filter((p): p is Datum => p !== null);
-
-    // Clock-face layout for co-located dots. Spacing adapts slightly to the
-    // viewport so dense cities remain legible on phones.
-    const cellSize = Math.max(4, width / 160);
-    const groups = new Map<string, Datum[]>();
-    for (const p of positioned) {
-      const key = `${Math.round(p._anchorX / cellSize)}_${Math.round(
-        p._anchorY / cellSize,
-      )}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(p);
-    }
-
-    // Cluster nearby cities for world-scale labels. Exact-city labels would
-    // still pile up around Athens, the Levant and the Chinese plains.
-    const regionThreshold = Math.max(18, Math.min(72, width * 0.048));
-    const remaining = new Set(positioned);
-    const regionGroups: Datum[][] = [];
-    while (remaining.size > 0) {
-      const seed = remaining.values().next().value as Datum;
-      remaining.delete(seed);
-      const group = [seed];
-      for (let cursor = 0; cursor < group.length; cursor++) {
-        const current = group[cursor];
-        for (const other of [...remaining]) {
-          if (
-            Math.hypot(
-              other._anchorX - current._anchorX,
-              other._anchorY - current._anchorY,
-            ) <= regionThreshold
-          ) {
-            remaining.delete(other);
-            group.push(other);
-          }
-        }
-      }
-      regionGroups.push(group);
-    }
-
-    cityClusters = regionGroups.map((members) => {
-      const representative = members
-        .slice()
-        .sort((a, b) => a.influence_tier - b.influence_tier || a.birth - b.birth)[0];
-      const distinctCities = new Set(members.map((member) => member.location.zh));
-      const key = members
-        .map((member) => member.id)
-        .sort()
-        .join("|");
-      for (const member of members) member._regionKey = key;
-      return {
-        key,
-        nameZh:
-          distinctCities.size > 1
-            ? `${representative.location.zh}一带`
-            : representative.location.zh,
-        nameEn:
-          distinctCities.size > 1
-            ? `Around ${representative.location.en}`
-            : representative.location.en,
-        x: d3.mean(members, (d) => d._anchorX) ?? representative._anchorX,
-        y: d3.mean(members, (d) => d._anchorY) ?? representative._anchorY,
-        members,
-      };
-    });
-
-    const cityAnchors: Anchor[] = [];
-    const layoutScale = Math.max(0.78, Math.min(1.25, width / 760));
-    for (const group of groups.values()) {
-      if (group.length === 1) continue;
-      group.sort((a, b) => a.birth - b.birth);
-      cityAnchors.push({ x: group[0]._anchorX, y: group[0]._anchorY });
-
-      const baseRadius = 11 * layoutScale;
-      const ringStep = 9 * layoutScale;
-      const ringCapacity = 8;
-      let i = 0;
-      while (i < group.length) {
-        const ringIdx = Math.floor(i / ringCapacity);
-        const inThisRing = Math.min(
-          ringCapacity,
-          group.length - ringIdx * ringCapacity,
-        );
-        const radius = baseRadius + ringIdx * ringStep;
-        for (let j = 0; j < inThisRing; j++) {
-          const angle = (j / inThisRing) * 2 * Math.PI - Math.PI / 2;
-          const idx = ringIdx * ringCapacity + j;
-          group[idx]._x = group[idx]._anchorX + radius * Math.cos(angle);
-          group[idx]._y = group[idx]._anchorY + radius * Math.sin(angle);
-          i++;
-        }
-      }
-    }
-
-    const anchorJoin = anchorsGroup
-      .selectAll<SVGGElement, Anchor>("g.anchor")
-      .data(cityAnchors);
-    anchorJoin.exit().remove();
-    const anchorEnter = anchorJoin.enter().append("g").attr("class", "anchor");
-    anchorEnter.append("circle").attr("class", "anchor-dot");
-    anchorEnter
-      .merge(anchorJoin)
-      .attr("transform", (d) => `translate(${d.x},${d.y})`);
 
     const dotJoin = dotsGroup
       .selectAll<SVGCircleElement, Datum>("circle.philosopher")
@@ -448,52 +339,6 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         const current = store.get("selectedId");
         store.set({ selectedId: current === d.id ? null : d.id });
       });
-
-    const clusterJoin = labelsGroup
-      .selectAll<SVGTextElement, CityCluster>("text.cluster-label")
-      .data(cityClusters, (d) => d.key);
-    clusterJoin.exit().remove();
-    const clusterEnter = clusterJoin
-      .enter()
-      .append("text")
-      .attr("class", "cluster-label")
-      .attr("text-anchor", "middle");
-    clusterEnter
-      .append("tspan")
-      .attr("class", "cluster-title")
-      .attr("x", 0)
-      .attr("dy", "0");
-    clusterEnter.merge(clusterJoin).on("click", (event, d) => {
-      if (currentZoom >= LABEL_EXPAND_ZOOM) return;
-      event.stopPropagation();
-      const lng = d3.mean(d.members, (member) => member.location.lng) ?? d.members[0].location.lng;
-      const lat = d3.mean(d.members, (member) => member.location.lat) ?? d.members[0].location.lat;
-      window.dispatchEvent(
-        new CustomEvent("camera:target", {
-          detail: {
-            lng,
-            lat,
-            scale: Math.max(LABEL_EXPAND_ZOOM + 0.3, currentZoom * 2.4),
-            durationMs: 650,
-          },
-        }),
-      );
-    });
-
-    const spokeData = positioned.filter(
-      (d) => d._x !== d._anchorX || d._y !== d._anchorY,
-    );
-    const spokeJoin = spokesGroup
-      .selectAll<SVGLineElement, Datum>("line.spoke")
-      .data(spokeData, (d) => d.id);
-    spokeJoin.exit().remove();
-    const spokeEnter = spokeJoin.enter().append("line").attr("class", "spoke");
-    spokeEnter
-      .merge(spokeJoin)
-      .attr("x1", (d) => d._anchorX)
-      .attr("y1", (d) => d._anchorY)
-      .attr("x2", (d) => d._x)
-      .attr("y2", (d) => d._y);
 
     applyVisualScale();
   }
@@ -645,6 +490,7 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
       currentEraId = era.id;
       lastFailedEra = null;
       setStatus(null);
+      renderLabels();
     } catch (error) {
       console.error("[map] failed to render era", era.id, error);
       if (desiredEra?.id === era.id && currentEraId === null) {
@@ -685,36 +531,6 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
       leaderElements.set(key, line);
     }
     return d3.select(line);
-  }
-
-  function regionTitle(members: Datum[], lang: "zh" | "en"): string {
-    const lng = d3.mean(members, (member) => member.location.lng) ?? 0;
-    const lat = d3.mean(members, (member) => member.location.lat) ?? 0;
-    let zh = "其他地区";
-    let en = "Other";
-    if (lng < -30) {
-      zh = "北美";
-      en = "North America";
-    } else if (lng >= 95) {
-      zh = "东亚";
-      en = "East Asia";
-    } else if (lng >= 65) {
-      zh = "南亚";
-      en = "South Asia";
-    } else if (lng >= 38) {
-      zh = "西亚";
-      en = "West Asia";
-    } else if (lat < 24) {
-      zh = "非洲";
-      en = "Africa";
-    } else if (lat < 42) {
-      zh = "地中海";
-      en = "Mediterranean";
-    } else {
-      zh = "欧洲";
-      en = "Europe";
-    }
-    return lang === "en" ? en : zh;
   }
 
   function labelPlacements(
@@ -793,6 +609,445 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     return out;
   }
 
+  function renderLenses(groups: CityGroup[], lang: "zh" | "en"): void {
+    const signature = [
+      width,
+      height,
+      currentZoom.toFixed(2),
+      Math.round(currentTransform.x),
+      Math.round(currentTransform.y),
+      lang,
+      activeLand,
+      groups
+        .map(
+          (group) =>
+            `${group.key}:${group.members.map((member) => member.id).join(",")}`,
+        )
+        .join("|"),
+    ].join("~");
+    if (signature === lensSignature) return;
+    lensSignature = signature;
+
+    lensLayer.selectAll("g.map-lens, line.lens-connector").remove();
+    lensSourceGroup.selectAll("*").remove();
+    lensDefs.selectAll("*").remove();
+    if (groups.length === 0) return;
+
+    const mobile = width < 700;
+    const lensW = mobile
+      ? Math.max(240, Math.min(width - 24, 360))
+      : Math.min(360, Math.max(286, width * 0.27));
+    const lensH = mobile
+      ? Math.max(180, Math.min(230, height * 0.42))
+      : Math.min(260, Math.max(204, height * 0.3));
+    const lensGap = 14;
+    const margin = mobile ? 12 : 24;
+    const svgRect = svg.node()?.getBoundingClientRect();
+    const controlBoxes: LabelBox[] = [];
+    if (svgRect) {
+      for (const selector of [
+        ".map-tools",
+        ".map-era",
+        ".map-legend",
+        ".cinematic-caption.visible",
+        ".trail-panel:not([hidden])",
+        "#sidebar:not(.collapsed)",
+      ]) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (!el || el.getBoundingClientRect().width === 0) continue;
+        const r = el.getBoundingClientRect();
+        controlBoxes.push({
+          left: r.left - svgRect.left,
+          top: r.top - svgRect.top,
+          right: r.right - svgRect.left,
+          bottom: r.bottom - svgRect.top,
+          width: r.width,
+          height: r.height,
+        });
+      }
+    }
+
+    const intersects = (a: LabelBox, b: LabelBox): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    const placedBoxes: LabelBox[] = [];
+    const pickPosition = (index: number): { x: number; y: number } => {
+      const offset = index * (lensH + lensGap);
+      const candidates = [
+        { x: width - margin - lensW, y: height - margin - lensH - offset },
+        { x: margin, y: height - margin - 44 - lensH - offset },
+        { x: width - margin - lensW - index * (lensW + lensGap), y: height - margin - lensH },
+        { x: (width - lensW) / 2, y: margin + 44 + offset },
+      ];
+      for (const candidate of candidates) {
+        const box: LabelBox = {
+          left: candidate.x,
+          top: candidate.y,
+          right: candidate.x + lensW,
+          bottom: candidate.y + lensH,
+          width: lensW,
+          height: lensH,
+        };
+        if (box.left < 6 || box.top < 6 || box.right > width - 6 || box.bottom > height - 6) {
+          continue;
+        }
+        if (
+          controlBoxes.some((other) => intersects(box, other)) ||
+          placedBoxes.some((other) => intersects(box, other))
+        ) {
+          continue;
+        }
+        return candidate;
+      }
+      return candidates[0];
+    };
+
+    groups.forEach((group, index) => {
+      const { x, y } = pickPosition(index);
+      placedBoxes.push({
+        left: x,
+        top: y,
+        right: x + lensW,
+        bottom: y + lensH,
+        width: lensW,
+        height: lensH,
+      });
+
+      const clipId = `lens-clip-${index}`;
+      const clip = lensDefs.append("clipPath").attr("id", clipId);
+      clip
+        .append("rect")
+        .attr("x", 8)
+        .attr("y", 42)
+        .attr("width", lensW - 16)
+        .attr("height", lensH - 50)
+        .attr("rx", 6);
+
+      const sourceX = group.anchorX * currentZoom + currentTransform.x;
+      const sourceY = group.anchorY * currentZoom + currentTransform.y;
+      const lensCornerX = sourceX > x + lensW / 2 ? x : x + lensW;
+      const lensCornerY = sourceY > y + lensH / 2 ? y + 24 : y + lensH;
+      lensLayer
+        .append("line")
+        .attr("class", "lens-connector")
+        .attr("x1", sourceX)
+        .attr("y1", sourceY)
+        .attr("x2", lensCornerX)
+        .attr("y2", lensCornerY);
+
+      const sourceRadius = Math.max(9, 15 / currentZoom);
+      lensSourceGroup
+        .append("rect")
+        .attr("class", "lens-source")
+        .attr("x", group.anchorX - sourceRadius)
+        .attr("y", group.anchorY - sourceRadius)
+        .attr("width", sourceRadius * 2)
+        .attr("height", sourceRadius * 2)
+        .attr("rx", 3);
+
+      const lens = lensLayer
+        .append("g")
+        .attr("class", "map-lens")
+        .attr("transform", `translate(${x},${y})`);
+      lens
+        .append("rect")
+        .attr("class", "lens-frame")
+        .attr("width", lensW)
+        .attr("height", lensH)
+        .attr("rx", 10);
+      lens
+        .append("text")
+        .attr("class", "lens-title")
+        .attr("x", 14)
+        .attr("y", 22)
+        .text(
+          `${lang === "en" ? group.nameEn : group.nameZh} · ${group.members.length}`,
+        );
+      lens
+        .append("text")
+        .attr("class", "lens-subtitle")
+        .attr("x", 14)
+        .attr("y", 36)
+        .text(
+          lang === "en"
+            ? "Magnified dense area · click a name"
+            : "密集区局部放大 · 点击姓名查看",
+        );
+
+      const content = lens.append("g").attr("clip-path", `url(#${clipId})`);
+      content
+        .append("rect")
+        .attr("class", "lens-ocean")
+        .attr("x", 0)
+        .attr("y", 42)
+        .attr("width", lensW)
+        .attr("height", lensH - 42);
+
+      const cx = lensW / 2;
+      const cy = 42 + (lensH - 42) / 2;
+      const mapZoom = mobile ? 8 : 10;
+      content
+        .append("g")
+        .attr("class", "lens-map")
+        .append("use")
+        .attr("href", `#land-layer-${activeLand}`)
+        .attr("fill", "var(--land)")
+        .attr("stroke", "var(--land-stroke)")
+        .attr(
+          "transform",
+          `translate(${cx - group.anchorX * mapZoom},${cy - group.anchorY * mapZoom}) scale(${mapZoom})`,
+        );
+
+      const maxRadius = Math.max(
+        28,
+        Math.min((lensW - 86) / 2, (lensH - 88) / 2),
+      );
+      const innerCount = group.members.length <= 8 ? group.members.length : 8;
+      const outerCount = group.members.length - innerCount;
+      const innerRadius = outerCount > 0 ? maxRadius * 0.56 : maxRadius * 0.78;
+      const outerRadius = maxRadius;
+      content
+        .append("circle")
+        .attr("class", "lens-ring")
+        .attr("cx", cx)
+        .attr("cy", cy)
+        .attr("r", innerRadius);
+      if (outerCount > 0) {
+        content
+          .append("circle")
+          .attr("class", "lens-ring")
+          .attr("cx", cx)
+          .attr("cy", cy)
+          .attr("r", outerRadius);
+      }
+      content
+        .append("circle")
+        .attr("class", "lens-center-dot")
+        .attr("cx", cx)
+        .attr("cy", cy)
+        .attr("r", 2.5);
+
+      const lensLeader = content.append("g").attr("class", "lens-leaders");
+      const dotData = group.members.map((member, memberIndex) => {
+        const onOuter = memberIndex >= innerCount;
+        const ringIndex = onOuter ? memberIndex - innerCount : memberIndex;
+        const ringCount = onOuter ? outerCount : innerCount;
+        const angle =
+          -Math.PI / 2 +
+          (ringIndex / Math.max(1, ringCount)) * Math.PI * 2 +
+          (onOuter ? Math.PI / Math.max(8, ringCount) : 0);
+        const radius = onOuter ? outerRadius : innerRadius;
+        return {
+          member,
+          x: cx + Math.cos(angle) * radius,
+          y: cy + Math.sin(angle) * radius,
+          angle,
+          radius: radiusFor(member) * 0.95,
+        };
+      });
+
+      const dotBoxes: LabelBox[] = [];
+      const personLayer = content.append("g").attr("class", "lens-people");
+      for (const item of dotData) {
+        const person = personLayer.append("g").attr("class", "lens-person");
+        person
+          .append("circle")
+          .attr("class", "lens-dot")
+          .attr("cx", item.x)
+          .attr("cy", item.y)
+          .attr("r", item.radius)
+          .attr("fill", colorFor(item.member));
+        person
+          .append("circle")
+          .attr("class", "lens-hit")
+          .attr("cx", item.x)
+          .attr("cy", item.y)
+          .attr("r", 10)
+          .attr("fill", "transparent");
+        person
+          .on("mouseenter", (event: MouseEvent) => {
+            store.set({ hoveredId: item.member.id });
+            window.dispatchEvent(
+              new CustomEvent("philosopher:hover", {
+                detail: { id: item.member.id, x: event.clientX, y: event.clientY },
+              }),
+            );
+          })
+          .on("mousemove", (event: MouseEvent) => {
+            window.dispatchEvent(
+              new CustomEvent("philosopher:hover", {
+                detail: { id: item.member.id, x: event.clientX, y: event.clientY },
+              }),
+            );
+          })
+          .on("mouseleave", () => {
+            store.set({ hoveredId: null });
+            window.dispatchEvent(new CustomEvent("philosopher:unhover"));
+          })
+          .on("click", (event: MouseEvent) => {
+            event.stopPropagation();
+            const current = store.get("selectedId");
+            store.set({
+              selectedId:
+                current === item.member.id ? null : item.member.id,
+            });
+          });
+        dotBoxes.push({
+          left: item.x - item.radius - 3,
+          top: item.y - item.radius - 3,
+          right: item.x + item.radius + 3,
+          bottom: item.y + item.radius + 3,
+          width: (item.radius + 3) * 2,
+          height: (item.radius + 3) * 2,
+        });
+      }
+
+      const bounds: LabelBox = {
+        left: 9,
+        top: 46,
+        right: lensW - 9,
+        bottom: lensH - 9,
+        width: lensW - 18,
+        height: lensH - 55,
+      };
+      const occupied: LabelBox[] = [];
+      const labelLayer = content.append("g").attr("class", "lens-labels");
+      for (const item of dotData) {
+        const name =
+          lang === "en" ? item.member.name_en : item.member.name_zh;
+        const element = labelLayer
+          .append("text")
+          .attr("class", "lens-label")
+          .attr("text-anchor", "middle")
+          .text(name);
+        const node = element.node() as SVGTextElement;
+        const measured = node.getComputedTextLength();
+        const box = node.getBBox();
+        const labelWidth = Math.max(9, measured || name.length * 11);
+        const labelHeight = Math.max(12, box.height || 12);
+
+        let best:
+          | {
+              x: number;
+              y: number;
+              anchor: "start" | "middle" | "end";
+              box: LabelBox;
+              score: number;
+            }
+          | null = null;
+        for (const distance of [11, 18, 26, 36, 48, 62, 78]) {
+          for (const angleOffset of [0, 12, -12, 24, -24, 36, -36, 48, -48]) {
+            const angle = item.angle + (angleOffset * Math.PI) / 180;
+            const targetX = item.x + Math.cos(angle) * distance;
+            const targetY = item.y + Math.sin(angle) * distance;
+            const anchor =
+              Math.cos(angle) > 0.35
+                ? "start"
+                : Math.cos(angle) < -0.35
+                  ? "end"
+                  : "middle";
+            const left =
+              anchor === "start"
+                ? targetX
+                : anchor === "end"
+                  ? targetX - labelWidth
+                  : targetX - labelWidth / 2;
+            const top = targetY - labelHeight / 2;
+            const candidateBox: LabelBox = {
+              left,
+              top,
+              right: left + labelWidth,
+              bottom: top + labelHeight,
+              width: labelWidth,
+              height: labelHeight,
+            };
+            if (
+              candidateBox.left < bounds.left ||
+              candidateBox.right > bounds.right ||
+              candidateBox.top < bounds.top ||
+              candidateBox.bottom > bounds.bottom
+            ) {
+              continue;
+            }
+            const collisions =
+              occupied.filter((other) => intersects(candidateBox, other)).length +
+              dotBoxes.filter((other) => intersects(candidateBox, other)).length;
+            const score =
+              collisions * 1000 + distance + Math.abs(angleOffset) * 0.1;
+            if (!best || score < best.score) {
+              best = {
+                x: targetX,
+                y: targetY,
+                anchor,
+                box: candidateBox,
+                score,
+              };
+            }
+          }
+        }
+        if (!best) {
+          const left = Math.max(
+            bounds.left,
+            Math.min(bounds.right - labelWidth, item.x - labelWidth / 2),
+          );
+          const top = Math.max(
+            bounds.top,
+            Math.min(bounds.bottom - labelHeight, item.y - labelHeight / 2),
+          );
+          best = {
+            x: left + labelWidth / 2,
+            y: top + labelHeight / 2,
+            anchor: "middle",
+            box: {
+              left,
+              top,
+              right: left + labelWidth,
+              bottom: top + labelHeight,
+              width: labelWidth,
+              height: labelHeight,
+            },
+            score: Number.POSITIVE_INFINITY,
+          };
+        }
+
+        element
+          .attr("x", best.x)
+          .attr("y", best.y + labelHeight * 0.32)
+          .attr("text-anchor", best.anchor)
+          .on("click", (event: MouseEvent) => {
+            event.stopPropagation();
+            const current = store.get("selectedId");
+            store.set({
+              selectedId:
+                current === item.member.id ? null : item.member.id,
+            });
+          });
+        occupied.push(best.box);
+
+        const endX = Math.max(
+          best.box.left,
+          Math.min(item.x, best.box.right),
+        );
+        const endY = Math.max(
+          best.box.top,
+          Math.min(item.y, best.box.bottom),
+        );
+        const dx = endX - item.x;
+        const dy = endY - item.y;
+        const length = Math.max(1, Math.hypot(dx, dy));
+        if (length > item.radius + 5) {
+          lensLeader
+            .append("line")
+            .attr("class", "lens-leader")
+            .attr("x1", item.x + (dx / length) * item.radius)
+            .attr("y1", item.y + (dy / length) * item.radius)
+            .attr("x2", endX)
+            .attr("y2", endY);
+        }
+      }
+    });
+  }
+
   function renderLabels(): void {
     const year = store.get("year");
     const hoveredId = store.get("hoveredId");
@@ -806,7 +1061,7 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     labelsExpanded = expanded;
     lastLabelZoomBucket = Math.max(1, Math.floor(currentZoom));
 
-    const activeByRegion = new Map<string, number>();
+    const activePeople: Datum[] = [];
     const personState = new Map<
       string,
       { active: boolean; effectiveProx: number; force: boolean }
@@ -827,10 +1082,8 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         (d.id === hoveredId || d.id === selectedId || d.id === spotlightId);
       const active = visible && (force || effectiveProx >= 0.5);
 
-      if (visible && effectiveProx >= 0.5) {
-        activeByRegion.set(d._regionKey, (activeByRegion.get(d._regionKey) ?? 0) + 1);
-      }
       personState.set(d.id, { active, effectiveProx, force });
+      if (active) activePeople.push(d);
 
       d3.select(this)
         .text(lang === "en" ? d.name_en : d.name_zh)
@@ -838,91 +1091,71 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         .attr("text-anchor", "middle");
     });
 
-    clusterLabels().each(function (d) {
-      const count = activeByRegion.get(d.key) ?? 0;
-      const activeMembers = d.members
-        .filter((member) => personState.get(member.id)?.active)
-        .sort((a, b) => a.influence_tier - b.influence_tier || a.birth - b.birth);
-      const namesPerLine =
-        width < 640 ? (lang === "en" ? 2 : 3) : lang === "en" ? 3 : 4;
-      let names = activeMembers.map(
-        (member) => (lang === "en" ? member.name_en : member.name_zh),
-      );
-      let omittedNames = 0;
-      if (width < 360) {
-        const maxNames = lang === "en" ? 2 : 9;
-        if (names.length > maxNames) {
-          omittedNames = names.length - maxNames;
-          names = names.slice(0, maxNames);
-        }
-      }
-      const lines: string[] = [];
-      if (lang === "en") {
-        const limit = width < 640 ? Math.max(220, width - 24) : Math.min(480, width * 0.36);
-        const measureSize = width < 640 ? 11.5 : 11;
-        const node = measureText
-          .style("font-size", `${measureSize / currentZoom}px`)
-          .node();
-        let line = "";
-        for (const name of names) {
-          const next = line ? `${line} · ${name}` : name;
-          measureText.text(next);
-          if (
-            line &&
-            (node?.getComputedTextLength() ?? 0) * currentZoom > limit
-          ) {
-            lines.push(line);
-            line = name;
-          } else {
-            line = next;
-          }
-        }
-        if (line) lines.push(line);
-      } else {
-        for (let i = 0; i < names.length; i += namesPerLine) {
-          lines.push(names.slice(i, i + namesPerLine).join(" · "));
-        }
-      }
-      if (omittedNames > 0) {
-        lines.push(
-          lang === "en"
-            ? `+${omittedNames} more · tap to zoom`
-            : `等 ${omittedNames} 人 · 点击展开`,
+    const cityGroups = new Map<string, Datum[]>();
+    for (const member of activePeople) {
+      if (!cityGroups.has(member._cityKey)) cityGroups.set(member._cityKey, []);
+      cityGroups.get(member._cityKey)!.push(member);
+    }
+    const denseGroups: CityGroup[] = showAll
+      ? []
+      : [...cityGroups.values()]
+          .filter((members) => members.length >= 4)
+          .sort((a, b) => b.length - a.length)
+          .slice(0, 2)
+          .map((members) => {
+            const sorted = members
+              .slice()
+              .sort((a, b) => a.influence_tier - b.influence_tier || a.birth - b.birth);
+            const first = sorted[0];
+            return {
+              key: first._cityKey,
+              nameZh: first.location.zh,
+              nameEn: first.location.en,
+              anchorX: first._anchorX,
+              anchorY: first._anchorY,
+              members: sorted,
+            };
+          });
+    const denseIds = new Set(
+      denseGroups.flatMap((group) => group.members.map((member) => member.id)),
+    );
+
+    const badgeJoin = cityBadges().data(denseGroups, (d) => d.key);
+    badgeJoin.exit().remove();
+    const badgeEnter = badgeJoin
+      .enter()
+      .append("text")
+      .attr("class", "city-badge")
+      .attr("text-anchor", "middle");
+    badgeEnter
+      .merge(badgeJoin)
+      .attr("x", (d) => d.anchorX)
+      .attr("y", (d) => d.anchorY - 11 / currentZoom)
+      .text((d) =>
+        `${lang === "en" ? d.nameEn : d.nameZh} ×${d.members.length}`,
+      )
+      .on("click", (event, d) => {
+        event.stopPropagation();
+        window.dispatchEvent(
+          new CustomEvent("camera:target", {
+            detail: {
+              lng: d.members[0].location.lng,
+              lat: d.members[0].location.lat,
+              scale: Math.max(4, currentZoom * 2.2),
+              durationMs: 650,
+            },
+          }),
         );
-      }
-      const text = d3.select(this).attr("text-anchor", "middle");
-      text
-        .select<SVGTSpanElement>("tspan.cluster-title")
-        .text(`${regionTitle(activeMembers, lang)} · ${count}`);
-      const memberLines = text
-        .selectAll<SVGTSpanElement, string>("tspan.cluster-member-line")
-        .data(lines);
-      memberLines.exit().remove();
-      memberLines
-        .enter()
-        .append("tspan")
-        .attr("class", "cluster-member-line")
-        .merge(memberLines)
-        .attr("x", 0)
-        .attr("dy", (_, i) => (i === 0 ? "1.25em" : "1.12em"))
-        .text((line) => line);
-      text
-        .attr("data-count", count)
-        .attr("data-members", d.members.map((member) => member.id).join("|"));
-    });
+      });
 
     const candidates: LabelCandidate[] = [];
     labels().each(function (d) {
       const state = personState.get(d.id);
-      if (!state?.active) return;
-      const regionCount = activeByRegion.get(d._regionKey) ?? 0;
-      const showAsPerson = expanded
-        ? state.active
-        : state.force || regionCount <= 1;
-      if (!showAsPerson) return;
+      // Dense cities use a magnifier for their full roll-call, but a person
+      // explicitly spotlighted by a trail still needs a name at their dot.
+      if (!state?.active || (denseIds.has(d.id) && !state.force)) return;
 
       candidates.push({
-        kind: "person",
         element: this,
         force: state.force,
         anchorX: d._x,
@@ -934,33 +1167,6 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
           : 100 - d.influence_tier * 10 + state.effectiveProx * 5,
       });
     });
-
-    if (!expanded) {
-      clusterLabels().each(function (d) {
-        const count = Number(this.getAttribute("data-count") ?? 0);
-        if (count < 2) return;
-        const activeMembers = d.members.filter(
-          (member) => personState.get(member.id)?.active,
-        );
-        const clusterRadius = activeMembers.reduce((largest, member) => {
-          const distance = Math.hypot(
-            member._x - d.x,
-            member._y - d.y,
-          ) * currentZoom;
-          return Math.max(largest, distance + radiusFor(member) + 4);
-        }, 6);
-        candidates.push({
-          kind: "cluster",
-          element: this,
-          force: false,
-          anchorX: d.x,
-          anchorY: d.y,
-          radius: clusterRadius,
-          key: `c:${d.key}`,
-          priority: 250 + count,
-        });
-      });
-    }
 
     candidates.sort((a, b) => b.priority - a.priority);
     const maxLabels = showAll
@@ -1013,6 +1219,25 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
           width: radius * 2,
           height: radius * 2,
         });
+      });
+    }
+
+    for (const group of denseGroups) {
+      const screenX = group.anchorX * currentZoom + currentTransform.x;
+      const screenY = group.anchorY * currentZoom + currentTransform.y;
+      const labelWidth =
+        ((lang === "en" ? group.nameEn.length : group.nameZh.length) + 3) *
+        (lang === "en" ? 7 : 12);
+      // A dense-city badge is an annotation, not a UI control. Treat it as a
+      // soft obstacle so nearby people still get a label (with a leader line)
+      // instead of disappearing because their anchor happens to sit under it.
+      obstacles.push({
+        left: screenX - labelWidth / 2,
+        top: screenY - 26,
+        right: screenX + labelWidth / 2,
+        bottom: screenY - 4,
+        width: labelWidth,
+        height: 22,
       });
     }
 
@@ -1161,7 +1386,7 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
 
     const shownKeys = new Set(pendingLabels.map(({ candidate }) => candidate.key));
     labels().classed("visible", (d) => shownKeys.has(`p:${d.id}`));
-    clusterLabels().classed("visible", (d) => shownKeys.has(`c:${d.key}`));
+    renderLenses(denseGroups, lang);
   }
 
   function applyState(): void {
@@ -1205,13 +1430,6 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     });
 
     renderLabels();
-
-    spokes().each(function (d) {
-      const prox = lifespanProximity(d, year);
-      const effectiveProx = showAll ? 1 : prox;
-      const matchesSchool = !schoolFilter || d.schools.includes(schoolFilter);
-      d3.select(this).style("opacity", matchesSchool ? effectiveProx * 0.5 : 0);
-    });
 
     const era = eraForYear(year);
     if (eraNameEl && eraNameEl.textContent !== era.name_zh) {

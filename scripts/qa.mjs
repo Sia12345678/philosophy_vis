@@ -106,8 +106,16 @@ async function createPage(browser, origin, viewport, options = {}) {
     acceptDownloads: true,
     reducedMotion: options.reducedMotion ?? "no-preference",
   });
+  // Headless Chrome can stall on the many Noto Serif SC subset files. Keep QA
+  // deterministic by letting the CSS fallback fonts render instead.
+  await context.route("https://fonts.googleapis.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: "" }),
+  );
+  await context.route("https://fonts.gstatic.com/**", (route) =>
+    route.fulfill({ status: 204, body: "" }),
+  );
   const page = await context.newPage();
-  page.setDefaultTimeout(options.timeout ?? 8000);
+  page.setDefaultTimeout(options.timeout ?? 15000);
   const errors = watchPageErrors(page, origin);
   return { context, page, errors };
 }
@@ -1192,6 +1200,286 @@ async function runChatKeyRedaction(browser, baseUrl, origin) {
   await context.close();
 }
 
+async function runFreeTrial(browser, baseUrl, origin) {
+  const { context, page, errors } = await createPage(browser, origin, {
+    width: 1200,
+    height: 800,
+  });
+  let chatCalls = 0;
+  const freeRequests = [];
+  const plan = {
+    title_zh: "免费体验路线",
+    title_en: "A free-trial trail",
+    description_zh: "测试免费规划",
+    description_en: "Test free planning",
+    steps: [
+      "socrates",
+      "epicurus",
+      "seneca",
+      "heidegger",
+      "levinas",
+      "camus",
+      "beauvoir",
+    ].map((philosopherId) => ({
+      philosopherId,
+      theoryIndex: 0,
+      question_zh: `从${philosopherId}出发，这个问题会怎样改变？`,
+      question_en: `How would the question change from ${philosopherId}?`,
+      bridge_zh: "",
+      bridge_en: "",
+    })),
+  };
+
+  await page.route("**/api/chat/status*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ remaining: Math.max(0, 10 - chatCalls), limit: 10 }),
+    });
+  });
+  await page.route("**/api/chat", async (route) => {
+    const request = route.request();
+    if (request.method() === "OPTIONS") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    chatCalls += 1;
+    const body = request.postDataJSON();
+    freeRequests.push(body);
+    const isPlanning = String(body?.systemPrompt ?? "").includes("课程策展人");
+    const content = isPlanning ? JSON.stringify(plan) : "免费回答";
+    const events = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}`,
+      "",
+      "data: [DONE]",
+      "",
+    ].join("\n");
+    await route.fulfill({
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "X-Free-Remaining": String(Math.max(0, 10 - chatCalls)),
+        "X-Free-Limit": "10",
+      },
+      body: events,
+    });
+  });
+
+  await loadApp(page, baseUrl);
+  await dismissChooser(page);
+  await page.locator("#search").fill("Kant");
+  await page.locator("#search").press("Enter");
+  await page.locator("#sidebar:not(.collapsed)").waitFor({ state: "visible" });
+
+  const badge = page.locator(".chat-free-badge");
+  await badge.filter({ hasText: "剩余 10 轮" }).waitFor({ state: "visible" });
+  await page.locator(".chat-textarea").fill("用一句话解释先验");
+  await page.locator(".chat-send-btn").click();
+  await page
+    .locator(".chat-msg-assistant .chat-bubble")
+    .filter({ hasText: "免费回答" })
+    .waitFor({ state: "visible" });
+  await badge.filter({ hasText: "剩余 9 轮" }).waitFor({ state: "visible" });
+
+  const chatRequest = freeRequests[0];
+  check(
+    "free trial: chat posts to the project proxy with a visitor id",
+    typeof chatRequest?.visitorId === "string" &&
+      /^v-[a-zA-Z0-9_-]{8,63}$/.test(chatRequest.visitorId),
+    JSON.stringify(chatRequest?.visitorId ?? null),
+  );
+  check(
+    "free trial: chat request carries no user API key",
+    chatRequest && !Object.hasOwn(chatRequest, "apiKey"),
+  );
+  check(
+    "free trial: chat uses the philosopher system prompt",
+    String(chatRequest?.systemPrompt ?? "").includes("康德"),
+  );
+  check(
+    "free trial: badge decrements after one reply",
+    (await badge.innerText()).includes("剩余 9 轮"),
+  );
+
+  await page.locator("#sidebar .close-btn").click();
+  await openChooser(page);
+  await page
+    .locator("#trail-chooser .trail-provider-state")
+    .filter({ hasText: "剩余 9 轮" })
+    .waitFor({ state: "visible" });
+  await page.locator("#trail-custom-question").fill("我为什么会害怕死亡？");
+  await page.locator('.trail-ask-row button[type="submit"]').click();
+  await page
+    .locator('#trail-panel[data-trail-id^="custom-"]')
+    .waitFor({ state: "visible" });
+  const planRequest = freeRequests[1];
+  check(
+    "free trial: custom trail planning uses the project proxy",
+    typeof planRequest?.sessionId === "string" && planRequest.sessionId.length >= 8,
+    JSON.stringify(planRequest?.sessionId ?? null),
+  );
+  check(
+    "free trial: planning request excludes provider keys",
+    planRequest && !Object.hasOwn(planRequest, "apiKey"),
+  );
+  check("free trial: no console or page errors", errors.length === 0, errors.join(" | "));
+  await context.close();
+}
+
+async function runFreeBudgetStatusGuard(browser, baseUrl, origin) {
+  const { context, page, errors } = await createPage(browser, origin, {
+    width: 1200,
+    height: 800,
+  });
+  let chatCalls = 0;
+  await page.route("**/api/chat/status*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        available: false,
+        remaining: 4,
+        limit: 10,
+        budgetExhausted: true,
+        reason: "budget",
+      }),
+    });
+  });
+  await page.route("**/api/chat", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    chatCalls += 1;
+    await route.fulfill({
+      status: 500,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "should not be called" }),
+    });
+  });
+
+  await loadApp(page, baseUrl);
+  await page
+    .locator("#trail-chooser .trail-provider-state")
+    .filter({ hasText: "免费体验已暂停（项目预算用尽）" })
+    .waitFor({ state: "visible" });
+  check(
+    "free budget: chooser shows the shared pause",
+    await page.locator("#trail-chooser").isVisible(),
+  );
+  await page.locator("#trail-custom-question").fill("预算用尽后还能规划吗？");
+  await page.locator('.trail-ask-row button[type="submit"]').click();
+  await page
+    .locator("#trail-chooser .trail-status")
+    .filter({ hasText: "项目预算上限" })
+    .waitFor({ state: "visible" });
+  check(
+    "free budget: exhausted planning is blocked before the proxy call",
+    chatCalls === 0 &&
+      (await page.locator("details.trail-provider").getAttribute("open")) !== null,
+    `chatCalls=${chatCalls}`,
+  );
+
+  await dismissChooser(page);
+  await page.locator("#search").fill("Kant");
+  await page.locator("#search").press("Enter");
+  await page.locator("#sidebar:not(.collapsed)").waitFor({ state: "visible" });
+  const badge = page.locator(".chat-free-badge");
+  await badge
+    .filter({ hasText: "免费体验已暂停（项目预算用尽）" })
+    .waitFor({ state: "visible" });
+  await page.locator(".chat-textarea").fill("预算用尽后还能聊天吗？");
+  await page.locator(".chat-send-btn").click();
+  await page
+    .locator(".chat-error")
+    .filter({ hasText: "项目预算上限" })
+    .waitFor({ state: "visible" });
+  check(
+    "free budget: exhausted chat is blocked and opens settings",
+    chatCalls === 0 &&
+      (await page.locator(".chat-settings").isVisible()) &&
+      (await page.locator(".chat-msg-assistant").count()) === 0,
+    `chatCalls=${chatCalls}`,
+  );
+  check(
+    "free budget: status guard has no console or page errors",
+    errors.length === 0,
+    errors.join(" | "),
+  );
+  await context.close();
+}
+
+async function runFreeBudgetResponseGuard(browser, baseUrl, origin) {
+  const { context, page, errors } = await createPage(browser, origin, {
+    width: 1200,
+    height: 800,
+  });
+  let chatCalls = 0;
+  await page.route("**/api/chat/status*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        available: true,
+        remaining: 7,
+        limit: 10,
+        budgetExhausted: false,
+      }),
+    });
+  });
+  await page.route("**/api/chat", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    chatCalls += 1;
+    await route.fulfill({
+      status: 402,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "free_budget_exhausted" }),
+    });
+  });
+
+  await loadApp(page, baseUrl);
+  await dismissChooser(page);
+  await page.locator("#search").fill("Kant");
+  await page.locator("#search").press("Enter");
+  await page.locator("#sidebar:not(.collapsed)").waitFor({ state: "visible" });
+  const badge = page.locator(".chat-free-badge");
+  await badge.filter({ hasText: "剩余 7 轮" }).waitFor({ state: "visible" });
+  await page.locator(".chat-textarea").fill("并发请求撞上预算上限会怎样？");
+  await page.locator(".chat-send-btn").click();
+  await page
+    .locator(".chat-error")
+    .filter({ hasText: "项目预算上限" })
+    .waitFor({ state: "visible" });
+  await badge
+    .filter({ hasText: "免费体验已暂停（项目预算用尽）" })
+    .waitFor({ state: "visible" });
+  check(
+    "free budget: a 402 response is shown as a budget pause, not a generic error",
+    chatCalls === 1 &&
+      (await page.locator(".chat-settings").isVisible()) &&
+      (await page.locator(".chat-msg-assistant").count()) === 0,
+    `chatCalls=${chatCalls}`,
+  );
+  const unexpectedErrors = errors.filter(
+    (entry) =>
+      !entry.includes("http 402") &&
+      !(
+        entry.startsWith("console:") &&
+        entry.includes("402") &&
+        entry.includes("Payment Required")
+      ),
+  );
+  check(
+    "free budget: 402 response has no unexpected console errors",
+    unexpectedErrors.length === 0,
+    unexpectedErrors.join(" | "),
+  );
+  await context.close();
+}
+
 async function runCustomQuestionAndTheme(browser, baseUrl, origin) {
   const { context, page, errors } = await createPage(browser, origin, {
     width: 1440,
@@ -1201,6 +1489,13 @@ async function runCustomQuestionAndTheme(browser, baseUrl, origin) {
   let plannerUrl = "";
   let plannerHeaders = {};
   let workerPlannerRequests = 0;
+  await page.route("**/api/chat/status*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ remaining: 0, limit: 10 }),
+    });
+  });
   await page.route("**/api/plan-trail", async (route) => {
     workerPlannerRequests += 1;
     await route.abort();
@@ -1286,11 +1581,15 @@ async function runCustomQuestionAndTheme(browser, baseUrl, origin) {
     "custom question: model connection form is available",
     (await page.locator("details.trail-provider .provider-settings-form").count()) === 1,
   );
+  await page
+    .locator("#trail-chooser .trail-provider-state")
+    .filter({ hasText: "剩余 0 轮" })
+    .waitFor({ state: "visible" });
   await page.locator("#trail-custom-question").fill("没有连接模型时的问题");
   await page.locator('.trail-ask-row button[type="submit"]').click();
   await page
     .locator("#trail-chooser .trail-status")
-    .filter({ hasText: "请先连接你自己的模型 API" })
+    .filter({ hasText: "免费体验已用完" })
     .waitFor({ state: "visible" });
   check(
     "custom question: missing model settings never falls back to a project model",
@@ -1645,6 +1944,9 @@ try {
   await runPlaybackLabels(browser, baseUrl, origin);
   await runLabelSelection(browser, baseUrl, origin);
   await runExistingFeatures(browser, baseUrl, origin);
+  await runFreeTrial(browser, baseUrl, origin);
+  await runFreeBudgetStatusGuard(browser, baseUrl, origin);
+  await runFreeBudgetResponseGuard(browser, baseUrl, origin);
   await runChatKeyRedaction(browser, baseUrl, origin);
   await runCustomQuestionAndTheme(browser, baseUrl, origin);
   await runBasemapRetry(browser, baseUrl, origin);

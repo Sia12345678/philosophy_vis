@@ -5,3 +5,7 @@ compatibility_date = "2024-12-01"
 [assets]
 directory = "./dist"
 binding = "ASSETS"
+
+[[kv_namespaces]]
+binding = "FREE_TRIAL"
+id = "a47c030f8e5048d1bd2dd1e30d7b1b8d"

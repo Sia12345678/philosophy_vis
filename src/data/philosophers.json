@@ -156,8 +156,8 @@
       "location": {
         "zh": "克罗顿",
         "en": "Croton",
-        "lat": 39.08,
-        "lng": 17.13
+        "lat": 39.0765,
+        "lng": 17.1254
       },
       "schools": [
         "pre_socratic"
@@ -326,8 +326,8 @@
       "location": {
         "zh": "埃利亚",
         "en": "Elea",
-        "lat": 40.16,
-        "lng": 15.16
+        "lat": 40.1695,
+        "lng": 15.166
       },
       "schools": [
         "pre_socratic"
@@ -429,8 +429,8 @@
       "location": {
         "zh": "埃利亚",
         "en": "Elea",
-        "lat": 40.16,
-        "lng": 15.16
+        "lat": 40.1695,
+        "lng": 15.166
       },
       "schools": [
         "pre_socratic"
@@ -544,8 +544,8 @@
       "location": {
         "zh": "阿布德拉",
         "en": "Abdera",
-        "lat": 40.94,
-        "lng": 24.99
+        "lat": 40.9946,
+        "lng": 24.9578
       },
       "schools": [
         "pre_socratic"
@@ -896,8 +896,8 @@
       "location": {
         "zh": "埃利斯",
         "en": "Elis",
-        "lat": 37.65,
-        "lng": 21.37
+        "lat": 37.673,
+        "lng": 21.444
       },
       "schools": [
         "hellenistic"
@@ -1096,8 +1096,8 @@
       "location": {
         "zh": "长安",
         "en": "Chang'an",
-        "lat": 34.34,
-        "lng": 108.93
+        "lat": 34.303,
+        "lng": 108.862
       },
       "schools": [
         "confucianism"
@@ -1243,8 +1243,8 @@
       "location": {
         "zh": "尼科波利斯",
         "en": "Nicopolis",
-        "lat": 39.02,
-        "lng": 20.74
+        "lat": 39.0791,
+        "lng": 20.7327
       },
       "schools": [
         "hellenistic"
@@ -1471,8 +1471,8 @@
       "location": {
         "zh": "希波",
         "en": "Hippo Regius",
-        "lat": 36.91,
-        "lng": 7.76
+        "lat": 36.8982,
+        "lng": 7.7486
       },
       "schools": [
         "christian_medieval"
@@ -2291,8 +2291,8 @@
       "location": {
         "zh": "金溪",
         "en": "Jinxi",
-        "lat": 27.93,
-        "lng": 116.78
+        "lat": 27.9041,
+        "lng": 116.7442
       },
       "schools": [
         "neo_confucianism"
@@ -3264,8 +3264,8 @@
       "location": {
         "zh": "爱丁堡",
         "en": "Edinburgh",
-        "lat": 55.95,
-        "lng": -3.19
+        "lat": 55.9914,
+        "lng": -3.2796
       },
       "schools": [
         "empiricism"
@@ -3427,8 +3427,8 @@
       "location": {
         "zh": "爱丁堡",
         "en": "Edinburgh",
-        "lat": 55.95,
-        "lng": -3.19
+        "lat": 55.9914,
+        "lng": -3.2796
       },
       "schools": [
         "enlightenment"
@@ -3483,8 +3483,8 @@
       "location": {
         "zh": "柯尼斯堡",
         "en": "Königsberg",
-        "lat": 54.71,
-        "lng": 20.51
+        "lat": 54.7104,
+        "lng": 20.4522
       },
       "schools": [
         "german_idealism"
@@ -3554,8 +3554,8 @@
       "location": {
         "zh": "徽州",
         "en": "Huizhou",
-        "lat": 29.71058,
-        "lng": 118.30091
+        "lat": 29.8691,
+        "lng": 118.4062
       },
       "schools": [
         "neo_confucianism"
@@ -3960,8 +3960,8 @@
       "location": {
         "zh": "哥本哈根",
         "en": "Copenhagen",
-        "lat": 55.68,
-        "lng": 12.57
+        "lat": 55.6988,
+        "lng": 12.4637
       },
       "schools": [
         "existentialism"
@@ -4344,8 +4344,8 @@
       "location": {
         "zh": "纽约",
         "en": "New York",
-        "lat": 40.71,
-        "lng": -74
+        "lat": 40.6782,
+        "lng": -73.9442
       },
       "schools": [
         "pragmatism"
@@ -4946,8 +4946,8 @@
       "location": {
         "zh": "纽约",
         "en": "New York",
-        "lat": 40.71,
-        "lng": -74
+        "lat": 40.6782,
+        "lng": -73.9442
       },
       "schools": [
         "continental"
@@ -5169,8 +5169,8 @@
       "location": {
         "zh": "香港",
         "en": "Hong Kong",
-        "lat": 22.3,
-        "lng": 114.17
+        "lat": 22.3193,
+        "lng": 114.1694
       },
       "schools": [
         "modern_chinese",

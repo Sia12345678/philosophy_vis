@@ -621,21 +621,6 @@ body {
   stroke-width: 1.8;
 }
 
-/* spokes connecting clock-arranged dots to their city anchor */
-.spoke {
-  stroke: var(--ink-faint);
-  stroke-width: 0.5;
-  stroke-dasharray: 1.5 1.5;
-  pointer-events: none;
-  transition: opacity var(--tx-mid);
-}
-
-.anchor-dot {
-  fill: var(--ink-faint);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
 /* philosopher dots */
 .philosopher {
   stroke: var(--map-dot-stroke);
@@ -688,48 +673,118 @@ body {
   cursor: pointer;
 }
 
-.cluster-label {
-  font-family: var(--serif-zh);
-  font-size: 11px;
-  font-weight: 500;
-  fill: var(--ink);
-  letter-spacing: 0.04em;
-  pointer-events: none;
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 4px;
-  stroke-linejoin: round;
-  opacity: 0;
-  transition: opacity var(--tx-fast);
-}
-
-.cluster-title {
-  font-weight: 500;
-}
-
-.cluster-member-line {
-  font-size: 0.9em;
-  font-weight: 400;
-  fill: var(--ink-soft);
-}
-
-.label-measure {
-  font-family: var(--serif-zh);
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.cluster-label.visible {
-  opacity: 1;
-  pointer-events: auto;
-  cursor: zoom-in;
-}
-
 .label-leader {
   stroke: var(--ink-soft);
   stroke-width: 0.6px;
   pointer-events: none;
   vector-effect: non-scaling-stroke;
+}
+
+.city-badge {
+  font-family: var(--serif-zh);
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--accent);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Dense-city magnifier: keeps every name readable without moving the
+   underlying dot away from its real city coordinate. */
+.lens-layer {
+  pointer-events: none;
+}
+
+.map-lens {
+  pointer-events: auto;
+}
+
+.lens-frame {
+  fill: var(--bg);
+  stroke: var(--accent);
+  stroke-width: 1;
+  filter: drop-shadow(0 8px 22px rgba(35, 25, 10, 0.16));
+}
+
+.lens-title {
+  font-family: var(--serif-zh);
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.lens-subtitle {
+  font-family: var(--serif-zh);
+  font-size: 9.5px;
+  fill: var(--ink-soft);
+  letter-spacing: 0.03em;
+}
+
+.lens-ocean {
+  fill: var(--ocean);
+  opacity: 0.92;
+}
+
+.lens-ring {
+  fill: none;
+  stroke: var(--ink-faint);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 4;
+  opacity: 0.45;
+}
+
+.lens-center-dot {
+  fill: var(--accent);
+  opacity: 0.55;
+}
+
+.lens-dot {
+  stroke: var(--map-dot-stroke);
+  stroke-width: 1;
+}
+
+.lens-hit {
+  cursor: pointer;
+}
+
+.lens-label {
+  font-family: var(--serif-zh);
+  font-size: 11px;
+  fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  cursor: pointer;
+}
+
+.lens-leader {
+  stroke: var(--ink-soft);
+  stroke-width: 0.7;
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.lens-source {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.lens-connector {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+  opacity: 0.28;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .philosopher.spotlight {
@@ -1629,9 +1684,7 @@ body.record-mode .topbar,
 body.record-mode .timeline-bar,
 body.record-mode #sidebar,
 body.record-mode #tooltip,
-body.record-mode .trail-launch,
-body.record-mode .anchors-group,
-body.record-mode .spokes-group {
+body.record-mode .trail-launch {
   display: none !important;
 }
 
@@ -2182,8 +2235,33 @@ body.record-mode .stage::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-family: var(--serif-zh);
   font-size: 14px;
+  color: var(--ink-soft);
+}
+.chat-free-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid rgba(138, 60, 43, 0.22);
+  border-radius: 999px;
+  background: rgba(138, 60, 43, 0.06);
+  color: var(--accent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.chat-free-badge[hidden] {
+  display: none;
+}
+.chat-free-badge.is-empty {
+  color: var(--ink-soft);
+  border-color: rgba(184, 172, 144, 0.5);
+  background: transparent;
+}
+.chat-free-hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.55;
   color: var(--ink-soft);
 }
 .chat-settings-toggle {
