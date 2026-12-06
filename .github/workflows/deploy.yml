@@ -3,6 +3,18 @@ name: Deploy
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "public/**"
+      - "worker/**"
+      - "scripts/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "wrangler.toml"
+      - ".github/workflows/deploy.yml"
   workflow_dispatch:
 
 permissions:
@@ -15,8 +27,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  verify-and-package:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -26,7 +39,23 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and run full QA
+        run: npm run qa
+
+      - name: Upload QA report on success or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-report
+          path: |
+            qa/report.json
+            qa/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
@@ -40,8 +69,9 @@ jobs:
           path: dist
 
   deploy-pages:
-    needs: build
+    needs: verify-and-package
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -50,8 +80,9 @@ jobs:
         uses: actions/deploy-pages@v4
 
   deploy-cloudflare:
-    needs: build
+    needs: verify-and-package
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 

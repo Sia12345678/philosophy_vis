@@ -1033,6 +1033,101 @@ async function runLabelSelection(browser, baseUrl, origin) {
   await context.close();
 }
 
+async function runInPlaceLens(browser, baseUrl, origin) {
+  const { context, page, errors } = await createPage(browser, origin, {
+    width: 1440,
+    height: 900,
+  });
+  await loadApp(page, baseUrl);
+  await dismissChooser(page);
+  await page.locator("#timeline").evaluate((input) => {
+    input.value = "1950";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const frame = page.locator(".lens-frame").first();
+  await frame.waitFor({ state: "visible" });
+  await page.waitForTimeout(450);
+
+  const paris = await page.evaluate(() => {
+    const frame = document.querySelector(".lens-frame")?.getBoundingClientRect();
+    const badge = document
+      .querySelector("text.city-badge")
+      ?.getBoundingClientRect();
+    return {
+      frame: frame?.toJSON(),
+      badge: badge?.toJSON(),
+      connectors: document.querySelectorAll(".lens-connector").length,
+      labels: [...document.querySelectorAll(".lens-label")].map(
+        (label) => label.textContent?.trim() ?? "",
+      ),
+      title: document.querySelector(".lens-title")?.textContent ?? "",
+    };
+  });
+  const frameCenterX = paris.frame
+    ? paris.frame.left + paris.frame.width / 2
+    : 0;
+  const frameCenterY = paris.frame
+    ? paris.frame.top + paris.frame.height / 2
+    : 0;
+  const badgeCenterX = paris.badge
+    ? paris.badge.left + paris.badge.width / 2
+    : 0;
+  const badgeCenterY = paris.badge
+    ? paris.badge.top + paris.badge.height / 2
+    : 0;
+  check(
+    "in-place lens: frame is anchored at the dense city",
+    paris.frame &&
+      Math.abs(frameCenterX - badgeCenterX) <= 30 &&
+      Math.abs(frameCenterY - badgeCenterY) <= 45,
+    JSON.stringify({ frameCenterX, frameCenterY, badgeCenterX, badgeCenterY }),
+  );
+  check(
+    "in-place lens: no long connector to a corner card",
+    paris.connectors === 0,
+    `connectors=${paris.connectors}`,
+  );
+  check(
+    "in-place lens: every dense-city person keeps a label",
+    paris.title.includes("巴黎") &&
+      paris.labels.length === 10 &&
+      paris.labels.every(Boolean),
+    JSON.stringify(paris),
+  );
+
+  await page.locator("#timeline").evaluate((input) => {
+    input.value = "1870";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page
+    .locator(".lens-title")
+    .filter({ hasText: "巴黎 / 伦敦" })
+    .waitFor({ state: "visible" });
+  const merged = await page.evaluate(() => ({
+    frames: document.querySelectorAll(".lens-frame").length,
+    connectors: document.querySelectorAll(".lens-connector").length,
+    labels: [...document.querySelectorAll(".lens-label")].map(
+      (label) => label.textContent?.trim() ?? "",
+    ),
+    title: document.querySelector(".lens-title")?.textContent ?? "",
+  }));
+  check(
+    "in-place lens: nearby dense cities share one local frame",
+    merged.frames === 1 &&
+      merged.connectors === 0 &&
+      merged.title.includes("巴黎 / 伦敦") &&
+      merged.labels.length === 11 &&
+      merged.labels.every(Boolean),
+    JSON.stringify(merged),
+  );
+  check(
+    "in-place lens: no console or page errors",
+    errors.length === 0,
+    errors.join(" | "),
+  );
+  await context.close();
+}
+
 async function runExistingFeatures(browser, baseUrl, origin) {
   const { context, page, errors } = await createPage(browser, origin, {
     width: 1024,
@@ -1943,6 +2038,7 @@ try {
   await runReducedMotion(browser, baseUrl, origin);
   await runPlaybackLabels(browser, baseUrl, origin);
   await runLabelSelection(browser, baseUrl, origin);
+  await runInPlaceLens(browser, baseUrl, origin);
   await runExistingFeatures(browser, baseUrl, origin);
   await runFreeTrial(browser, baseUrl, origin);
   await runFreeBudgetStatusGuard(browser, baseUrl, origin);

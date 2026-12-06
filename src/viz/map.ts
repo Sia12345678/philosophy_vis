@@ -640,7 +640,6 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
     const lensH = mobile
       ? Math.max(180, Math.min(230, height * 0.42))
       : Math.min(260, Math.max(204, height * 0.3));
-    const lensGap = 14;
     const margin = mobile ? 12 : 24;
     const svgRect = svg.node()?.getBoundingClientRect();
     const controlBoxes: LabelBox[] = [];
@@ -671,25 +670,57 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
       a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
     const placedBoxes: LabelBox[] = [];
-    const pickPosition = (index: number): { x: number; y: number } => {
-      const offset = index * (lensH + lensGap);
+    const placeLens = (
+      group: CityGroup,
+    ): { x: number; y: number; sourceX: number; sourceY: number } => {
+      const sourceX = group.anchorX * currentZoom + currentTransform.x;
+      const sourceY = group.anchorY * currentZoom + currentTransform.y;
+      const baseX = Math.max(
+        8,
+        Math.min(width - lensW - 8, sourceX - lensW / 2),
+      );
+      const baseY = Math.max(
+        8,
+        Math.min(height - lensH - 8, sourceY - lensH / 2),
+      );
       const candidates = [
-        { x: width - margin - lensW, y: height - margin - lensH - offset },
-        { x: margin, y: height - margin - 44 - lensH - offset },
-        { x: width - margin - lensW - index * (lensW + lensGap), y: height - margin - lensH },
-        { x: (width - lensW) / 2, y: margin + 44 + offset },
+        { x: baseX, y: baseY },
+        { x: baseX, y: baseY - lensH * 0.58 },
+        { x: baseX, y: baseY + lensH * 0.58 },
+        { x: baseX - lensW * 0.58, y: baseY },
+        { x: baseX + lensW * 0.58, y: baseY },
+        { x: margin, y: margin + 44 },
+        { x: width - margin - lensW, y: margin + 44 },
       ];
+      let fallback = candidates[0];
+      let fallbackScore = Number.POSITIVE_INFINITY;
       for (const candidate of candidates) {
+        const left = Math.max(
+          8,
+          Math.min(width - lensW - 8, candidate.x),
+        );
+        const top = Math.max(
+          8,
+          Math.min(height - lensH - 8, candidate.y),
+        );
         const box: LabelBox = {
-          left: candidate.x,
-          top: candidate.y,
-          right: candidate.x + lensW,
-          bottom: candidate.y + lensH,
+          left,
+          top,
+          right: left + lensW,
+          bottom: top + lensH,
           width: lensW,
           height: lensH,
         };
         if (box.left < 6 || box.top < 6 || box.right > width - 6 || box.bottom > height - 6) {
           continue;
+        }
+        const score =
+          Math.hypot(box.left + lensW / 2 - sourceX, box.top + lensH / 2 - sourceY) +
+          (controlBoxes.some((other) => intersects(box, other)) ? 10_000 : 0) +
+          (placedBoxes.some((other) => intersects(box, other)) ? 20_000 : 0);
+        if (score < fallbackScore) {
+          fallback = { x: box.left, y: box.top };
+          fallbackScore = score;
         }
         if (
           controlBoxes.some((other) => intersects(box, other)) ||
@@ -697,13 +728,11 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         ) {
           continue;
         }
-        return candidate;
+        placedBoxes.push(box);
+        return { x: box.left, y: box.top, sourceX, sourceY };
       }
-      return candidates[0];
-    };
-
-    groups.forEach((group, index) => {
-      const { x, y } = pickPosition(index);
+      const x = fallback.x;
+      const y = fallback.y;
       placedBoxes.push({
         left: x,
         top: y,
@@ -712,6 +741,11 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         width: lensW,
         height: lensH,
       });
+      return { x, y, sourceX, sourceY };
+    };
+
+    groups.forEach((group, index) => {
+      const { x, y, sourceX, sourceY } = placeLens(group);
 
       const clipId = `lens-clip-${index}`;
       const clip = lensDefs.append("clipPath").attr("id", clipId);
@@ -723,27 +757,31 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         .attr("height", lensH - 50)
         .attr("rx", 6);
 
-      const sourceX = group.anchorX * currentZoom + currentTransform.x;
-      const sourceY = group.anchorY * currentZoom + currentTransform.y;
-      const lensCornerX = sourceX > x + lensW / 2 ? x : x + lensW;
-      const lensCornerY = sourceY > y + lensH / 2 ? y + 24 : y + lensH;
-      lensLayer
-        .append("line")
-        .attr("class", "lens-connector")
-        .attr("x1", sourceX)
-        .attr("y1", sourceY)
-        .attr("x2", lensCornerX)
-        .attr("y2", lensCornerY);
+      const lensCenterDistance = Math.hypot(
+        x + lensW / 2 - sourceX,
+        y + lensH / 2 - sourceY,
+      );
+      if (lensCenterDistance > 18) {
+        const lensCornerX = sourceX > x + lensW / 2 ? x : x + lensW;
+        const lensCornerY = sourceY > y + lensH / 2 ? y + 24 : y + lensH;
+        lensLayer
+          .append("line")
+          .attr("class", "lens-connector")
+          .attr("x1", sourceX)
+          .attr("y1", sourceY)
+          .attr("x2", lensCornerX)
+          .attr("y2", lensCornerY);
 
-      const sourceRadius = Math.max(9, 15 / currentZoom);
-      lensSourceGroup
-        .append("rect")
-        .attr("class", "lens-source")
-        .attr("x", group.anchorX - sourceRadius)
-        .attr("y", group.anchorY - sourceRadius)
-        .attr("width", sourceRadius * 2)
-        .attr("height", sourceRadius * 2)
-        .attr("rx", 3);
+        const sourceRadius = Math.max(9, 15 / currentZoom);
+        lensSourceGroup
+          .append("rect")
+          .attr("class", "lens-source")
+          .attr("x", group.anchorX - sourceRadius)
+          .attr("y", group.anchorY - sourceRadius)
+          .attr("width", sourceRadius * 2)
+          .attr("height", sourceRadius * 2)
+          .attr("rx", 3);
+      }
 
       const lens = lensLayer
         .append("g")
@@ -770,8 +808,8 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
         .attr("y", 36)
         .text(
           lang === "en"
-            ? "Magnified dense area · click a name"
-            : "密集区局部放大 · 点击姓名查看",
+              ? "In-place magnification · click a name"
+              : "原地放大密集区 · 点击姓名查看",
         );
 
       const content = lens.append("g").attr("clip-path", `url(#${clipId})`);
@@ -1116,8 +1154,45 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
               members: sorted,
             };
           });
+    // Keep the magnifier local to one area. Nearby dense cities (Paris and
+    // London in the late 19th century) share one frame instead of stacking two
+    // cards that cover each other. Distant groups keep ordinary labels.
+    let lensGroups: CityGroup[] = [];
+    if (denseGroups.length > 0) {
+      const primary = denseGroups[0];
+      const merged = denseGroups.slice(1).filter((group) => {
+        const dx = (group.anchorX - primary.anchorX) * currentZoom;
+        const dy = (group.anchorY - primary.anchorY) * currentZoom;
+        return Math.hypot(dx, dy) <= 360;
+      });
+      if (merged.length > 0) {
+        const areaGroups = [primary, ...merged];
+        const members = areaGroups
+          .flatMap((group) => group.members)
+          .sort(
+            (a, b) =>
+              a.influence_tier - b.influence_tier || a.birth - b.birth,
+          );
+        lensGroups = [
+          {
+            key: areaGroups.map((group) => group.key).join("|"),
+            nameZh: areaGroups.map((group) => group.nameZh).join(" / "),
+            nameEn: areaGroups.map((group) => group.nameEn).join(" / "),
+            anchorX:
+              areaGroups.reduce((total, group) => total + group.anchorX, 0) /
+              areaGroups.length,
+            anchorY:
+              areaGroups.reduce((total, group) => total + group.anchorY, 0) /
+              areaGroups.length,
+            members,
+          },
+        ];
+      } else {
+        lensGroups = [primary];
+      }
+    }
     const denseIds = new Set(
-      denseGroups.flatMap((group) => group.members.map((member) => member.id)),
+      lensGroups.flatMap((group) => group.members.map((member) => member.id)),
     );
 
     const badgeJoin = cityBadges().data(denseGroups, (d) => d.key);
@@ -1386,7 +1461,7 @@ export async function initMap(rootEl: HTMLElement): Promise<void> {
 
     const shownKeys = new Set(pendingLabels.map(({ candidate }) => candidate.key));
     labels().classed("visible", (d) => shownKeys.has(`p:${d.id}`));
-    renderLenses(denseGroups, lang);
+    renderLenses(lensGroups, lang);
   }
 
   function applyState(): void {

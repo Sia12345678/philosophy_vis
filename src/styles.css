@@ -693,8 +693,8 @@ body {
   cursor: pointer;
 }
 
-/* Dense-city magnifier: keeps every name readable without moving the
-   underlying dot away from its real city coordinate. */
+/* Dense-city magnifier: a bordered frame centered on the real city coordinate,
+   so reading the names does not require looking away from the map. */
 .lens-layer {
   pointer-events: none;
 }
@@ -706,8 +706,8 @@ body {
 .lens-frame {
   fill: var(--bg);
   stroke: var(--accent);
-  stroke-width: 1;
-  filter: drop-shadow(0 8px 22px rgba(35, 25, 10, 0.16));
+  stroke-width: 1.4;
+  filter: drop-shadow(0 6px 16px rgba(35, 25, 10, 0.14));
 }
 
 .lens-title {
